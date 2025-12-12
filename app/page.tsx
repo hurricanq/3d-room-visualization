@@ -3,14 +3,16 @@
 import React, { useState, useRef, useEffect } from "react";
 import { HexColorPicker } from "react-colorful";
 import * as THREE from "three";
-import { Canvas } from "@react-three/fiber";
+import { Canvas, useFrame } from "@react-three/fiber";
 import {
   OrbitControls,
   PointerLockControls,
   TransformControls,
   useTexture,
 } from "@react-three/drei";
+import { CSG } from "three-csg-ts";
 import floorPlan from "@/data/floor-plan.json";
+import { useInterval } from "@/lib/useInterval";
 
 import Model from "@/components/Model";
 import FPSCamera from "@/components/FPSCamera";
@@ -31,7 +33,6 @@ import {
   OrbitIcon,
   SunIcon,
   MoonIcon,
-  SaveIcon,
   Move3DIcon,
   Rotate3DIcon,
   Scale3DIcon,
@@ -74,6 +75,142 @@ function Floor({
       <planeGeometry args={[width, height]} />
       <meshStandardMaterial map={floorTexture} />
     </mesh>
+  );
+}
+
+function Television() {
+  const shows = ["atsh.png", "tbtn.png", "ronaldo.jpg", "chelsea.jpg"];
+
+  const [index, setIndex] = useState<number>(0);
+  const tvTexture = useTexture(`/${shows[index]}`);
+
+  useInterval(() => {
+    setIndex((prev) => (prev + 1) % shows.length);
+  }, 3000);
+
+  return (
+    <group>
+      <mesh
+        position={[0.1, 1.5, 0.5]}
+        rotation={[0, Math.PI / 2, 0]}
+        receiveShadow
+      >
+        <planeGeometry args={[2, 1.1]} />
+        <meshStandardMaterial color="#000" />
+      </mesh>
+
+      <mesh
+        position={[0.1 + 0.01, 1.5, 0.5]}
+        rotation={[0, Math.PI / 2, 0]}
+        receiveShadow
+      >
+        <planeGeometry args={[1.8, 1]} />
+        <meshStandardMaterial map={tvTexture} />
+      </mesh>
+    </group>
+  );
+}
+
+function WallCSG({
+  wall,
+  isHovered,
+  onClick,
+  onPointerOver,
+  onPointerOut,
+}: any) {
+  // Build CSG geometry only once per wall
+  const { geometry, material } = React.useMemo(() => {
+    const base = new THREE.Mesh(
+      new THREE.BoxGeometry(
+        wall.dimensions.width,
+        wall.dimensions.height,
+        wall.dimensions.depth
+      )
+    );
+
+    let csg = CSG.fromMesh(base);
+
+    wall.openings?.forEach((opening: any) => {
+      const hole = new THREE.Mesh(
+        new THREE.BoxGeometry(
+          opening.dimensions.width,
+          opening.dimensions.height,
+          wall.dimensions.depth * 1.1
+        )
+      );
+      hole.position.set(
+        opening.position.x,
+        opening.position.y,
+        opening.position.z
+      );
+      csg = csg.subtract(CSG.fromMesh(hole));
+    });
+
+    const finalMesh = CSG.toMesh(
+      csg,
+      base.matrix,
+      new THREE.MeshStandardMaterial({ color: wall.color })
+    );
+
+    return {
+      geometry: finalMesh.geometry,
+      material: finalMesh.material as THREE.MeshStandardMaterial,
+    };
+  }, [wall]);
+
+  // Update hover glow
+  material.emissive.set(isHovered ? "#00FF00" : "#000000");
+  material.emissiveIntensity = isHovered ? 1 : 0;
+
+  return (
+    <group
+      position={[wall.position.x, wall.position.y, wall.position.z]}
+      rotation={[wall.rotation.x, wall.rotation.y, wall.rotation.z]}
+      onClick={onClick}
+      onPointerOver={onPointerOver}
+      onPointerOut={onPointerOut}
+    >
+      <mesh geometry={geometry} material={material} />
+    </group>
+  );
+}
+
+function DoorInWall({ wall, opening }: any) {
+  const doorRef = React.useRef<THREE.Group>(null);
+  const [isOpen, setIsOpen] = React.useState(false);
+
+  // Animate the hinge rotation
+  useFrame(() => {
+    if (!doorRef.current) return;
+    const target = isOpen ? Math.PI / 2 : 0; // 90-degree right hinge
+    doorRef.current.rotation.y += (target - doorRef.current.rotation.y) * 0.15;
+  });
+
+  // Right hinge pivot location:
+  // pivot = world position + (right edge offset)
+  const pivotX =
+    wall.position.x + opening.position.x + opening.dimensions.width / 2;
+
+  const pivotY = wall.position.y + opening.position.y;
+  const pivotZ = wall.position.z + opening.position.z;
+
+  return (
+    <group
+      ref={doorRef}
+      position={[pivotX, pivotY, pivotZ]}
+      rotation={[0, 0, 0]}
+      onClick={(e) => {
+        e.stopPropagation();
+        setIsOpen((v) => !v);
+      }}
+    >
+      <mesh position={[-opening.dimensions.width / 2, 0, 0]}>
+        <boxGeometry
+          args={[opening.dimensions.width, opening.dimensions.height, 0.05]}
+        />
+        <meshStandardMaterial color={"#807573"} />
+      </mesh>
+    </group>
   );
 }
 
@@ -258,7 +395,7 @@ export default function Home() {
   return (
     <div className="relative h-screen">
       <Canvas
-        camera={{ position: [0, 1.6, 2], fov: 75 }}
+        camera={{ position: [0, 5, 5], fov: 75 }}
         onPointerMissed={handleDeselect}
         shadows
       >
@@ -308,11 +445,12 @@ export default function Home() {
               />
             ))}
 
-            {/* Walls */}
+            {/* Old Walls 
             {room.walls.map((wall: any) => {
               const isHovered =
                 hoveredWall?.roomId === room.id &&
                 hoveredWall?.wallId === wall.id;
+
               return (
                 <mesh
                   key={wall.id}
@@ -341,6 +479,68 @@ export default function Home() {
                 </mesh>
               );
             })}
+            */}
+
+            {/* New Walls */}
+            {room.walls.map((wall: any) => {
+              const isHovered =
+                hoveredWall?.roomId === room.id &&
+                hoveredWall?.wallId === wall.id;
+              return (
+                <group key={wall.id}>
+                  <WallCSG
+                    wall={wall}
+                    isHovered={isHovered}
+                    onClick={() => handleWallSelect(room.id, wall.id)}
+                    onPointerOver={() =>
+                      setHoveredWall({ roomId: room.id, wallId: wall.id })
+                    }
+                    onPointerOut={() => setHoveredWall(null)}
+                  />
+
+                  {wall.openings?.map((o: any) => {
+                    // Window
+                    if (o.type === "window") {
+                      return (
+                        <mesh
+                          key={o.id}
+                          position={[
+                            wall.position.x,
+                            wall.position.y,
+                            wall.position.z,
+                          ]}
+                          rotation={[
+                            wall.rotation.x,
+                            wall.rotation.y,
+                            wall.rotation.z,
+                          ]}
+                        >
+                          <boxGeometry
+                            args={[
+                              o.dimensions.width,
+                              o.dimensions.height,
+                              0.1,
+                            ]}
+                          />
+                          <meshStandardMaterial
+                            transparent
+                            opacity={0.3}
+                            color="#88ccee"
+                          />
+                        </mesh>
+                      );
+                    }
+
+                    // Door
+                    if (o.type === "door") {
+                      return <DoorInWall key={o.id} wall={wall} opening={o} />;
+                    }
+
+                    return null;
+                  })}
+                </group>
+              );
+            })}
           </group>
         ))}
 
@@ -367,6 +567,8 @@ export default function Home() {
             )}
           </Model>
         ))}
+
+        <Television />
 
         {/* TransformControls for furniture only */}
         {selectedModel && modelRefs.current.get(selectedModel)?.current && (
@@ -508,6 +710,21 @@ export default function Home() {
                       pointPosition[0],
                       parseFloat(e.target.value) || 0,
                       pointPosition[2],
+                    ])
+                  }
+                  className="w-16"
+                />
+              </div>
+              <div className="flex gap-2">
+                <Label>Z</Label>
+                <Input
+                  type="number"
+                  value={pointPosition[2]}
+                  onChange={(e) =>
+                    setPointPosition([
+                      pointPosition[0],
+                      pointPosition[1],
+                      parseFloat(e.target.value) || 0,
                     ])
                   }
                   className="w-16"
